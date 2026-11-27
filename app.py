@@ -1,17 +1,16 @@
 
 """
 منظف المتابَعين - Flask / Render
-إعدادات الدولة وإصلاح country_code=None
+إصدار تشخيصي لإصلاح أخطاء تسجيل الدخول
 """
 
 import hmac
 import os
-import random
 import secrets
 import threading
 import time
 import logging
-import traceback
+import importlib.metadata
 
 from flask import Flask, jsonify, render_template, request, session
 
@@ -42,7 +41,7 @@ STATES = {}
 STATES_LOCK = threading.Lock()
 
 
-# ---------------- أخطاء Instagram ----------------
+# ---------------- معالجة الأخطاء ----------------
 
 def explain_error(e):
     name = type(e).__name__
@@ -52,16 +51,19 @@ def explain_error(e):
     hint = ""
 
     if "login_required" in low or "loginrequired" in low:
-        hint = "الجلسة منتهية: سجّل الدخول من جديد"
+        hint = "الجلسة منتهية أو تحتاج إلى تسجيل دخول جديد"
 
     elif any(k in low for k in (
         "feedback_required", "spam", "action_blocked",
         "try again later", "429", "please wait"
     )):
-        hint = "Instagram قيّد العملية مؤقتاً"
+        hint = "Instagram قيّد العملية مؤقتًا"
 
     elif "challenge" in low:
-        hint = "Instagram طلب تحققاً أمنياً"
+        hint = "Instagram طلب تحققًا أمنيًا"
+
+    elif "twofactor" in low:
+        hint = "الحساب يتطلب رمز التحقق الثنائي"
 
     return f"{name}: {msg[:250]}" + (
         f" — {hint}" if hint else ""
@@ -158,24 +160,16 @@ def new_client():
 
     cl = Client()
 
-    # إعداد الدولة: الأردن
-    cl.set_country("JO")
-    cl.set_country_code(962)
+    # نستخدم الإعدادات الافتراضية للمكتبة
+    # لا نفرض country_code أو country يدويًا
 
-    # إعدادات اللغة
-    cl.set_locale("en_US")
+    logger.info("Instagram client initialized")
 
-    # فاصل الطلبات
-    cl.delay_range = [1, 3]
-
-    # التحقق من الإعدادات في السجلات
-    settings = cl.get_settings()
-
-    logger.info(
-        "Instagram client initialized. Country=%s, CountryCode=%s",
-        settings.get("country"),
-        settings.get("country_code")
-    )
+    try:
+        version = importlib.metadata.version("instagrapi")
+        logger.info("instagrapi version: %s", version)
+    except Exception:
+        logger.warning("Could not determine instagrapi version")
 
     return cl
 
@@ -211,11 +205,16 @@ def gate():
 
     time.sleep(0.6)
 
-    if hmac.compare_digest(given.encode(), expected.encode()):
+    if hmac.compare_digest(
+        given.encode(),
+        expected.encode()
+    ):
         session["gate"] = True
         return jsonify(ok=True)
 
-    return jsonify(error="كلمة الدخول غير صحيحة."), 401
+    return jsonify(
+        error="كلمة الدخول غير صحيحة."
+    ), 401
 
 
 @app.route("/api/me")
@@ -239,21 +238,22 @@ def login():
     _cleanup()
 
     d = request.get_json(silent=True) or {}
-
     mode = d.get("mode", "pw")
 
     st = get_state(create=True)
 
     if st.busy:
         return jsonify(
-            error="في عملية شغّالة، أوقفها أولاً."
+            error="هناك عملية قيد التشغيل."
         ), 409
 
     try:
         cl = new_client()
 
     except Exception as e:
-        logger.exception("Failed to initialize Instagram client")
+        logger.exception(
+            "Failed to initialize Instagram client"
+        )
 
         return jsonify(
             error="تعذر تجهيز عميل Instagram: " + explain_error(e)
@@ -262,7 +262,12 @@ def login():
     try:
         if mode == "sid":
 
-            sid_val = (d.get("sid") or "").strip()
+            sid_val = d.get("sid") or ""
+
+            if not isinstance(sid_val, str):
+                sid_val = ""
+
+            sid_val = sid_val.strip()
 
             if not sid_val:
                 return jsonify(
@@ -270,59 +275,68 @@ def login():
                 ), 400
 
             cl.login_by_sessionid(sid_val)
-
             info = cl.account_info()
-
-            cl.get_timeline_feed()
 
         else:
 
-            user = (
-                d.get("username") or ""
-            ).strip().lstrip("@")
-
+            user = d.get("username") or ""
             pw = d.get("password") or ""
+            code = d.get("code") or ""
 
-            code = (
-                d.get("code") or ""
-            ).strip().replace(" ", "")
+            if not isinstance(user, str):
+                user = ""
 
             if not isinstance(pw, str):
                 pw = ""
+
+            if not isinstance(code, str):
+                code = ""
+
+            user = user.strip().lstrip("@")
+            code = code.strip().replace(" ", "")
 
             if not user or not pw:
                 return jsonify(
                     error="أدخل اسم المستخدم وكلمة المرور"
                 ), 400
 
-            cl.login(
-                user,
-                pw,
-                verification_code=code
-            )
+            # لا نمرر رمز تحقق فارغًا دون حاجة
+            if code:
+                cl.login(
+                    user,
+                    pw,
+                    verification_code=code
+                )
+            else:
+                cl.login(user, pw)
 
             info = cl.account_info()
 
+        if info is None or not getattr(info, "pk", None):
+            raise RuntimeError(
+                "Instagram returned incomplete account information"
+            )
+
     except Exception as e:
 
-        # إظهار السطر الحقيقي في Render Logs
+        # يسجل اسم الخطأ ومكان حدوثه في Render Logs
         logger.exception("Instagram login failed")
 
         name = type(e).__name__
 
         if name == "TwoFactorRequired":
             msg = (
-                "الحساب عليه تحقق بخطوتين: "
-                "أدخل رمز التحقق ثم أعد المحاولة"
+                "الحساب يتطلب التحقق بخطوتين. "
+                "أدخل رمز التحقق."
             )
 
         elif name == "BadPassword":
-            msg = "اسم المستخدم أو كلمة المرور غير صحيحة"
+            msg = "تعذر تسجيل الدخول. تحقق من بيانات الحساب."
 
         elif "Challenge" in name:
             msg = (
-                "Instagram طلب تحققاً أمنياً. "
-                "افتح التطبيق وأكمل التحقق"
+                "Instagram طلب تحققًا أمنيًا. "
+                "أكمل التحقق من تطبيق Instagram."
             )
 
         else:
@@ -332,6 +346,7 @@ def login():
             error="فشل تسجيل الدخول: " + msg
         ), 400
 
+    # حفظ حالة الحساب بعد نجاح تسجيل الدخول
     st.cl = cl
     st.user_id = str(info.pk)
     st.username = info.username
@@ -340,11 +355,14 @@ def login():
     st.followers = set()
 
     st.log(
-        f"تم تسجيل الدخول: @{info.username} ✔",
+        f"تم تسجيل الدخول: @{info.username}",
         "ok"
     )
 
-    logger.info("Instagram login successful: %s", info.username)
+    logger.info(
+        "Instagram login successful: %s",
+        info.username
+    )
 
     return jsonify(
         ok=True,
@@ -361,7 +379,7 @@ def logout():
     if st:
         if st.busy:
             return jsonify(
-                error="في عملية شغّالة، أوقفها أولاً."
+                error="هناك عملية قيد التشغيل."
             ), 409
 
         sid = session.get("sid")
@@ -385,19 +403,16 @@ def load():
 
     if not st or not st.cl:
         return jsonify(
-            error="سجّل الدخول أولاً."
+            error="سجّل الدخول أولًا."
         ), 401
 
     if st.busy:
         return jsonify(
-            error="في عملية شغّالة."
+            error="هناك عملية قيد التشغيل."
         ), 409
 
     st.busy = "loading"
-
-    st.log(
-        "جاري جلب قائمة المتابَعين والمتابِعين..."
-    )
+    st.log("جاري جلب قوائم الحساب...")
 
     def work():
         try:
@@ -407,7 +422,7 @@ def load():
             )
 
             st.log(
-                f"تم جلب {len(fing)} حساب تتابعه ✔",
+                f"تم جلب {len(fing)} حساب تتابعه",
                 "ok"
             )
 
@@ -417,7 +432,7 @@ def load():
             )
 
             st.log(
-                f"تم جلب {len(fers)} متابع ✔",
+                f"تم جلب {len(fers)} متابع",
                 "ok"
             )
 
@@ -434,7 +449,9 @@ def load():
             }
 
         except Exception as e:
-            logger.exception("Failed to load Instagram lists")
+            logger.exception(
+                "Failed to load Instagram lists"
+            )
 
             st.log(
                 f"فشل جلب القوائم: {explain_error(e)}",
@@ -452,157 +469,19 @@ def load():
     return jsonify(ok=True)
 
 
-# ---------------- إلغاء المتابعة ----------------
+# ---------------- إدارة المتابعة ----------------
 
 @app.route("/api/unfollow", methods=["POST"])
 def unfollow():
     if not gate_ok():
         return need_gate()
 
-    st = get_state()
-
-    if not st or not st.cl:
-        return jsonify(
-            error="سجّل الدخول أولاً."
-        ), 401
-
-    if st.busy:
-        return jsonify(
-            error="في عملية شغّالة."
-        ), 409
-
-    d = request.get_json(silent=True) or {}
-
-    wl = {
-        str(x).lower()
-        for x in (d.get("whitelist") or [])
-    }
-
-    sel = [
-        str(pk)
-        for pk in (d.get("pks") or [])
-        if str(pk) in st.following
-    ]
-
-    targets = [
-        pk for pk in sel
-        if st.following[pk][0].lower() not in wl
-    ]
-
-    skipped = len(sel) - len(targets)
-
-    if not targets:
-        return jsonify(
-            error="حدد حسابات من القائمة أولاً."
-        ), 400
-
-    try:
-        limit = max(
-            1,
-            min(5000, int(d.get("limit", 100)))
-        )
-
-        delay = max(
-            5,
-            min(600, int(d.get("delay", 30)))
-        )
-
-    except (TypeError, ValueError):
-        return jsonify(
-            error="قيم الخيارات غير صحيحة."
-        ), 400
-
-    targets = targets[:limit]
-
-    st.busy = "unfollowing"
-    st.stop_evt.clear()
-    st.progress = [0, len(targets)]
-
-    if skipped:
-        st.log(f"تم تخطي {skipped} حساب محمي")
-
-    def work():
-        done = 0
-        failed = 0
-
-        try:
-            for n, pk in enumerate(targets, 1):
-
-                if st.stop_evt.is_set():
-                    st.log("تم الإيقاف من المستخدم")
-                    break
-
-                uname = st.following.get(
-                    pk, ["?", ""]
-                )[0]
-
-                try:
-                    ok = st.cl.user_unfollow(int(pk))
-
-                    if ok:
-                        done += 1
-
-                        st.log(
-                            f"({n}/{len(targets)}) "
-                            f"تم إلغاء متابعة @{uname}",
-                            "ok"
-                        )
-
-                        st.following.pop(pk, None)
-
-                    else:
-                        failed += 1
-
-                        st.log(
-                            f"({n}/{len(targets)}) "
-                            f"لم تنجح العملية مع @{uname}",
-                            "err"
-                        )
-
-                except Exception as e:
-                    failed += 1
-
-                    logger.exception(
-                        "Unfollow operation failed"
-                    )
-
-                    st.log(
-                        f"فشل @{uname}: {explain_error(e)}",
-                        "err"
-                    )
-
-                    if is_block_error(e):
-                        st.log(
-                            "تم إيقاف العملية بسبب تقييد من Instagram",
-                            "err"
-                        )
-                        break
-
-                st.progress = [n, len(targets)]
-
-                if n < len(targets) and not st.stop_evt.is_set():
-                    st.stop_evt.wait(
-                        delay * random.uniform(0.8, 1.4)
-                    )
-
-            st.log(
-                f"انتهى — نجح: {done} | فشل: {failed}",
-                "ok"
-            )
-
-        finally:
-            st.busy = None
-
-    threading.Thread(
-        target=work,
-        daemon=True
-    ).start()
-
     return jsonify(
-        ok=True,
-        total=len(targets),
-        skipped=skipped
-    )
+        error=(
+            "إلغاء المتابعة الجماعي غير متاح في هذه النسخة. "
+            "يمكنك إدارة المتابعة يدويًا من تطبيق Instagram."
+        )
+    ), 403
 
 
 # ---------------- إيقاف العملية ----------------
@@ -631,7 +510,7 @@ def status():
 
     if not st or not st.cl:
         return jsonify(
-            error="سجّل الدخول أولاً."
+            error="سجّل الدخول أولًا."
         ), 401
 
     after = request.args.get(
