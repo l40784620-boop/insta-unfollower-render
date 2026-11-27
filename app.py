@@ -1,11 +1,11 @@
-
 """
 منظف المتابَعين - Flask / Render
-إصدار تشخيصي لإصلاح أخطاء تسجيل الدخول
+مع إلغاء متابعة جماعي آلي عبر instagrapi
 """
 
 import hmac
 import os
+import random
 import secrets
 import threading
 import time
@@ -36,6 +36,14 @@ app.config["SESSION_COOKIE_SECURE"] = bool(os.environ.get("RENDER"))
 app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024
 
 SESSION_TTL = 60 * 60
+
+# حدود إلغاء المتابعة (قابلة للتعديل من متغيرات البيئة في Render)
+UNFOLLOW_MAX_PER_RUN = int(os.environ.get("UNFOLLOW_MAX_PER_RUN") or 100)
+UNFOLLOW_MIN_DELAY = float(os.environ.get("UNFOLLOW_MIN_DELAY") or 15)
+UNFOLLOW_MAX_DELAY = float(os.environ.get("UNFOLLOW_MAX_DELAY") or 40)
+# استراحة أطول بعد كل عدد معيّن من العمليات
+UNFOLLOW_BATCH_SIZE = int(os.environ.get("UNFOLLOW_BATCH_SIZE") or 20)
+UNFOLLOW_BATCH_PAUSE = float(os.environ.get("UNFOLLOW_BATCH_PAUSE") or 180)
 
 STATES = {}
 STATES_LOCK = threading.Lock()
@@ -159,9 +167,6 @@ def new_client():
     from instagrapi import Client
 
     cl = Client()
-
-    # نستخدم الإعدادات الافتراضية للمكتبة
-    # لا نفرض country_code أو country يدويًا
 
     logger.info("Instagram client initialized")
 
@@ -300,7 +305,6 @@ def login():
                     error="أدخل اسم المستخدم وكلمة المرور"
                 ), 400
 
-            # لا نمرر رمز تحقق فارغًا دون حاجة
             if code:
                 cl.login(
                     user,
@@ -319,7 +323,6 @@ def login():
 
     except Exception as e:
 
-        # يسجل اسم الخطأ ومكان حدوثه في Render Logs
         logger.exception("Instagram login failed")
 
         name = type(e).__name__
@@ -346,7 +349,6 @@ def login():
             error="فشل تسجيل الدخول: " + msg
         ), 400
 
-    # حفظ حالة الحساب بعد نجاح تسجيل الدخول
     st.cl = cl
     st.user_id = str(info.pk)
     st.username = info.username
@@ -469,19 +471,178 @@ def load():
     return jsonify(ok=True)
 
 
-# ---------------- إدارة المتابعة ----------------
+# ---------------- إلغاء المتابعة الجماعي ----------------
+
+def _to_float(value, default):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
 
 @app.route("/api/unfollow", methods=["POST"])
 def unfollow():
+    """
+    JSON المتوقع:
+      {
+        "pks": ["123", "456"],       # اختياري: معرّفات محددة
+        "only_non_followers": true,  # الافتراضي true: من لا يتابعونك فقط
+        "limit": 50,                 # اختياري
+        "min_delay": 15,             # اختياري (ثوانٍ)
+        "max_delay": 40              # اختياري (ثوانٍ)
+      }
+    إذا لم تُرسل pks تُستخدم قائمة من لا يتابعونك.
+    """
     if not gate_ok():
         return need_gate()
 
-    return jsonify(
-        error=(
-            "إلغاء المتابعة الجماعي غير متاح في هذه النسخة. "
-            "يمكنك إدارة المتابعة يدويًا من تطبيق Instagram."
-        )
-    ), 403
+    st = get_state()
+
+    if not st or not st.cl:
+        return jsonify(error="سجّل الدخول أولًا."), 401
+
+    if st.busy:
+        return jsonify(error="هناك عملية قيد التشغيل."), 409
+
+    if not st.following:
+        return jsonify(
+            error="اجلب القوائم أولًا قبل إلغاء المتابعة."
+        ), 400
+
+    d = request.get_json(silent=True) or {}
+
+    only_non = d.get("only_non_followers", True) is not False
+
+    # تحديد الأهداف
+    raw_pks = d.get("pks")
+
+    if isinstance(raw_pks, list) and raw_pks:
+        targets = [
+            str(pk) for pk in raw_pks
+            if str(pk) in st.following
+        ]
+    else:
+        targets = list(st.following.keys())
+
+    if only_non:
+        targets = [pk for pk in targets if pk not in st.followers]
+
+    # إزالة التكرار مع الحفاظ على الترتيب
+    targets = list(dict.fromkeys(targets))
+
+    if not targets:
+        return jsonify(error="لا توجد حسابات مطابقة للإلغاء."), 400
+
+    # الحد الأقصى لكل تشغيلة
+    limit = d.get("limit")
+
+    try:
+        limit = int(limit) if limit is not None else UNFOLLOW_MAX_PER_RUN
+    except (TypeError, ValueError):
+        limit = UNFOLLOW_MAX_PER_RUN
+
+    limit = max(1, min(limit, UNFOLLOW_MAX_PER_RUN))
+    targets = targets[:limit]
+
+    # التأخير بين العمليات (لا ينزل عن الحد الأدنى المضبوط)
+    min_d = max(
+        _to_float(d.get("min_delay"), UNFOLLOW_MIN_DELAY),
+        UNFOLLOW_MIN_DELAY
+    )
+    max_d = max(
+        _to_float(d.get("max_delay"), UNFOLLOW_MAX_DELAY),
+        min_d
+    )
+
+    st.stop_evt.clear()
+    st.busy = "unfollowing"
+    st.progress = [0, len(targets)]
+
+    st.log(
+        f"بدء إلغاء متابعة {len(targets)} حساب "
+        f"(تأخير {min_d:.0f}-{max_d:.0f} ثانية بين كل عملية)",
+        ""
+    )
+
+    def work():
+        done = 0
+        failed = 0
+
+        try:
+            for i, pk in enumerate(targets, start=1):
+
+                if st.stop_evt.is_set():
+                    st.log("تم إيقاف العملية بطلب المستخدم", "err")
+                    break
+
+                uname = st.following.get(pk, ["?", ""])[0]
+
+                try:
+                    ok = st.cl.user_unfollow(int(pk))
+
+                    if ok:
+                        done += 1
+                        st.following.pop(pk, None)
+                        st.log(f"تم إلغاء متابعة @{uname}", "ok")
+                    else:
+                        failed += 1
+                        st.log(
+                            f"لم يؤكد Instagram إلغاء متابعة @{uname}",
+                            "err"
+                        )
+
+                except Exception as e:
+                    failed += 1
+                    logger.exception("Unfollow failed for %s", uname)
+                    st.log(
+                        f"فشل إلغاء متابعة @{uname}: {explain_error(e)}",
+                        "err"
+                    )
+
+                    # عند أي تقييد/حظر نتوقف فورًا لحماية الحساب
+                    if is_block_error(e):
+                        st.log(
+                            "تم إيقاف العملية تلقائيًا بسبب تقييد من "
+                            "Instagram. انتظر عدة ساعات قبل المحاولة.",
+                            "err"
+                        )
+                        break
+
+                st.progress = [i, len(targets)]
+
+                if i >= len(targets):
+                    break
+
+                # استراحة أطول بعد كل دفعة
+                if UNFOLLOW_BATCH_SIZE and i % UNFOLLOW_BATCH_SIZE == 0:
+                    pause = UNFOLLOW_BATCH_PAUSE * random.uniform(0.8, 1.2)
+                    st.log(
+                        f"استراحة {pause:.0f} ثانية بعد {i} عملية...",
+                        ""
+                    )
+                    if st.stop_evt.wait(pause):
+                        continue
+
+                delay = random.uniform(min_d, max_d)
+
+                # wait تنتهي فورًا إذا ضُغط إيقاف
+                st.stop_evt.wait(delay)
+
+            st.log(
+                f"انتهت العملية: نجح {done} / فشل {failed}",
+                "ok"
+            )
+
+        except Exception as e:
+            logger.exception("Unfollow worker crashed")
+            st.log(f"خطأ غير متوقع: {explain_error(e)}", "err")
+
+        finally:
+            st.busy = None
+
+    threading.Thread(target=work, daemon=True).start()
+
+    return jsonify(ok=True, total=len(targets))
 
 
 # ---------------- إيقاف العملية ----------------
