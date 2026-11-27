@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>منظّف المتابَعين</title>
+<style>
+  :root { --bg:#0e1120; --panel:#171b30; --card:#1e2340; --field:#10132a; --border:#2b3157; --fg:#e9ebff; --muted:#8a90b5; --accent:#7c5cff; --accent-h:#6a49f0; --ok:#27c07d; --err:#ff5c6c; --btn:#2a3052; --warn:#f5c542; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font-family: "Segoe UI", system-ui, Tahoma, sans-serif; }
+  header { background: var(--accent); text-align:center; padding: 14px; font-size: 1.3rem; font-weight: bold; }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 14px; }
+  .panel { background: var(--panel); border:1px solid var(--border); border-radius: 10px; padding: 14px; margin-bottom: 12px; }
+  .panel > h2 { margin:0 0 10px; font-size: 1rem; color: var(--accent); }
+  label { display:block; color: var(--muted); font-size:.85rem; margin: 10px 0 4px; }
+  input[type=text], input[type=password], input[type=number], select {
+    width:100%; padding: 9px 11px; border-radius: 7px; border:1px solid var(--border); background: var(--field); color: var(--fg); font-size: .95rem; }
+  input.ltr { direction: ltr; text-align: left; }
+  button { padding: 9px 14px; border:0; border-radius: 7px; background: var(--btn); color: var(--fg); font-weight: bold; cursor: pointer; font-size:.9rem; }
+  button:hover { filter: brightness(1.2); }
+  button.primary { background: var(--accent); color:#fff; }
+  button.danger { background:#5a2030; color:#ffb3bd; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .row { display:flex; gap:8px; flex-wrap: wrap; align-items:center; margin: 6px 0; }
+  .grow { flex:1; }
+  .login-card { max-width: 440px; margin: 30px auto; }
+  .msg { margin-top: 10px; font-size:.9rem; min-height: 1.2em; color: var(--muted); }
+  .msg.err { color: var(--err); }
+  .count { color:#ff4d8d; font-weight:bold; font-size:.9rem; margin-inline-start:auto; }
+  .tablewrap { max-height: 420px; overflow:auto; border:1px solid var(--border); border-radius:8px; background: var(--field); }
+  table { width:100%; border-collapse: collapse; }
+  th, td { padding: 7px 10px; text-align:center; font-size:.9rem; border-bottom:1px solid #1d2140; }
+  th { position: sticky; top:0; background: var(--card); }
+  tr.sel td { background: var(--accent); color:#fff; }
+  tr.prot td:first-child { color: var(--warn); }
+  tr { cursor: pointer; user-select: none; }
+  .u { direction:ltr; }
+  .bar { height: 14px; background: var(--field); border-radius: 7px; overflow:hidden; flex:1; min-width:120px; }
+  .bar > div { height:100%; width:0; background: var(--accent); transition: width .3s; }
+  #log { height: 140px; overflow:auto; background: var(--field); border:1px solid var(--border); border-radius:8px; padding: 8px; font-size:.82rem; line-height:1.7; }
+  #log .ok { color: var(--ok); } #log .err { color: var(--err); }
+  .hint { color: var(--muted); font-size:.82rem; margin-top:6px; }
+  .opts label { display:inline-block; margin: 0 0 0 6px; }
+  .opts input { width: 90px; display:inline-block; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<header>🧹 منظّف المتابَعين</header>
+<div class="wrap">
+
+  <!-- بوابة الموقع -->
+  <div id="v-gate" class="panel login-card" hidden>
+    <h2>🔒 دخول الموقع</h2>
+    <label>كلمة دخول الموقع (APP_PASSWORD)</label>
+    <input id="gate-pw" type="password" class="ltr" autocomplete="off">
+    <div class="row"><button class="primary grow" id="gate-go">دخول</button></div>
+    <div class="msg" id="gate-msg"></div>
+  </div>
+
+  <!-- تسجيل دخول إنستغرام -->
+  <div id="v-login" class="panel login-card" hidden>
+    <h2>🔐 تسجيل الدخول إلى إنستغرام</h2>
+    <label>طريقة الدخول</label>
+    <select id="mode">
+      <option value="sid">Session ID (الأنسب على الاستضافة)</option>
+      <option value="pw">اسم المستخدم + كلمة المرور</option>
+    </select>
+    <div id="box-pw" hidden>
+      <label>اسم المستخدم</label><input id="user" type="text" class="ltr" autocomplete="off">
+      <label>كلمة المرور</label><input id="pw" type="password" class="ltr" autocomplete="off">
+      <label>رمز التحقق بخطوتين 2FA (إن وُجد)</label><input id="code" type="text" class="ltr" autocomplete="off">
+    </div>
+    <div id="box-sid">
+      <label>Session ID</label><input id="sid" type="password" class="ltr" autocomplete="off">
+    </div>
+    <div class="row"><button class="primary grow" id="login-go">تسجيل الدخول ➜</button></div>
+    <div class="msg" id="login-msg"></div>
+    <div class="hint">لا يُخزَّن شيء على القرص؛ تبقى الجلسة في ذاكرة الخادم فقط وتُحذف بعد ساعة من الخمول أو عند تبديل الحساب.</div>
+  </div>
+
+  <!-- الأداة -->
+  <div id="v-tool" hidden>
+    <div class="panel">
+      <h2>👥 الحسابات التي تتابعها — <span id="who" class="u"></span></h2>
+      <div class="row">
+        <button class="primary" id="b-load">🔄 جلب القائمة</button>
+        <button id="b-all">تحديد الكل</button>
+        <button id="b-nf">تحديد من لا يتابعني</button>
+        <button id="b-none">إلغاء التحديد</button>
+        <span class="grow"></span>
+        <button id="b-prot">🛡 حماية المحدد</button>
+        <button id="b-unprot">إزالة الحماية</button>
+      </div>
+      <div class="row">
+        <input id="q" type="text" class="ltr" style="max-width:220px" placeholder="بحث">
+        <label style="margin:0"><input type="checkbox" id="only-nf"> عرض من لا يتابعني فقط</label>
+        <span class="count" id="count"></span>
+      </div>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>اسم المستخدم</th><th>الاسم</th><th>يتابعني؟</th><th>محمي</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel opts">
+      <h2>⚙️ الخيارات</h2>
+      <label>الفاصل بين كل إلغاء (ثانية)</label><input id="delay" type="number" min="5" max="600" value="30">
+      <label>الحد الأقصى بهذه الجلسة</label><input id="limit" type="number" min="1" max="5000" value="100">
+      <div class="hint">⚠ إلغاء متابعة أعداد كبيرة بسرعة قد يُقيّد حسابك مؤقتاً. الأسلم: 100–150 حساب باليوم بفاصل 30 ثانية أو أكثر.</div>
+    </div>
+
+    <div class="panel">
+      <div class="row">
+        <button class="danger" id="b-go">🧹 ابدأ إلغاء المتابعة للمحدد</button>
+        <button id="b-stop" disabled>⏹ إيقاف</button>
+        <div class="bar"><div id="bar"></div></div>
+        <span id="ptext" class="hint"></span>
+        <button id="b-switch">↩ تبديل الحساب</button>
+      </div>
+    </div>
+
+    <div class="panel"><h2>📜 السجل</h2><div id="log"></div></div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const show = (id, on) => $(id).hidden = !on;
+let following = [], selected = new Set(), busy = null, logNext = 0, timer = null;
+let whitelist = new Set();
+try { whitelist = new Set(JSON.parse(localStorage.getItem("wl") || "[]")); } catch (e) {}
+const saveWL = () => { try { localStorage.setItem("wl", JSON.stringify([...whitelist])); } catch (e) {} };
+
+async function api(path, body) {
+  const opt = body === undefined ? {} : { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(body) };
+  if (body === null) { opt.method = "POST"; delete opt.body; }
+  const r = await fetch(path, opt);
+  let j = {}; try { j = await r.json(); } catch (e) {}
+  return { ok: r.ok, status: r.status, ...j };
+}
+
+function view(name) {
+  show("v-gate", name === "gate"); show("v-login", name === "login"); show("v-tool", name === "tool");
+}
+
+function addLog(entries) {
+  const box = $("log");
+  for (const e of entries) {
+    const d = document.createElement("div");
+    if (e.kind) d.className = e.kind;
+    d.textContent = `[${e.t}] ${e.msg}`;
+    box.append(d);
+  }
+  box.scrollTop = box.scrollHeight;
+}
+
+function render() {
+  const q = $("q").value.trim().toLowerCase(), onlyNf = $("only-nf").checked;
+  const tb = $("rows"); tb.replaceChildren();
+  let shown = 0;
+  const list = following.slice().sort((a, b) => a.username.toLowerCase().localeCompare(b.username.toLowerCase()));
+  for (const r of list) {
+    if (onlyNf && r.back) continue;
+    if (q && !r.username.toLowerCase().includes(q) && !r.name.toLowerCase().includes(q)) continue;
+    shown++;
+    const tr = document.createElement("tr");
+    const prot = whitelist.has(r.username.toLowerCase());
+    if (selected.has(r.pk)) tr.classList.add("sel");
+    if (prot) tr.classList.add("prot");
+    const cells = [r.username, r.name, r.back ? "✔ نعم" : "✘ لا", prot ? "🛡" : ""];
+    cells.forEach((t, i) => { const td = document.createElement("td"); td.textContent = t; if (i === 0) td.className = "u"; tr.append(td); });
+    tr.onclick = () => { selected.has(r.pk) ? selected.delete(r.pk) : selected.add(r.pk); render(); };
+    tb.append(tr);
+  }
+  const vis = new Set(list.map(r => r.pk));
+  selected.forEach(pk => { if (!following.some(r => r.pk === pk)) selected.delete(pk); });
+  $("count").textContent = `المحدد: ${selected.size} | المعروض: ${shown} | الإجمالي: ${following.length}`;
+}
+
+function visibleRows() {
+  const q = $("q").value.trim().toLowerCase(), onlyNf = $("only-nf").checked;
+  return following.filter(r => !(onlyNf && r.back) && (!q || r.username.toLowerCase().includes(q) || r.name.toLowerCase().includes(q)));
+}
+
+function setBusy(b) {
+  busy = b;
+  $("b-load").disabled = !!b; $("b-go").disabled = !!b; $("b-switch").disabled = !!b;
+  $("b-stop").disabled = b !== "unfollowing";
+}
+
+async function poll() {
+  const s = await api(`/api/status?after=${logNext}`);
+  if (s.status === 401) { stopPoll(); await boot(); return; }
+  if (!s.ok) return;
+  logNext = s.log_next; addLog(s.logs);
+  following = s.following; setBusy(s.busy); render();
+  const [d, t] = s.progress;
+  $("bar").style.width = t ? (100 * d / t) + "%" : "0";
+  $("ptext").textContent = t ? `${d}/${t}` : "";
+  if (!s.busy) stopPoll();
+}
+function startPoll() { if (!timer) timer = setInterval(poll, 2000); poll(); }
+function stopPoll() { if (timer) { clearInterval(timer); timer = null; } }
+
+async function enterTool(username) {
+  $("who").textContent = "@" + username; view("tool");
+  $("log").replaceChildren(); logNext = 0; selected.clear(); following = [];
+  await loadList();
+}
+async function loadList() {
+  const r = await api("/api/load", null);
+  if (!r.ok && r.status !== 409) { addLog([{t:"", msg:r.error || "خطأ", kind:"err"}]); return; }
+  setBusy("loading"); startPoll();
+}
+
+async function boot() {
+  const m = await api("/api/me");
+  if (!m.gate) { view("gate"); return; }
+  if (!m.logged_in) { view("login"); return; }
+  $("who").textContent = "@" + m.username; view("tool"); logNext = 0; $("log").replaceChildren();
+  startPoll();
+}
+
+$("gate-go").onclick = async () => {
+  const r = await api("/api/gate", { password: $("gate-pw").value });
+  if (r.ok) { $("gate-pw").value = ""; await boot(); }
+  else { $("gate-msg").textContent = r.error || "خطأ"; $("gate-msg").className = "msg err"; }
+};
+$("gate-pw").addEventListener("keydown", e => { if (e.key === "Enter") $("gate-go").click(); });
+
+$("mode").onchange = () => { const sid = $("mode").value === "sid"; show("box-sid", sid); show("box-pw", !sid); };
+$("login-go").onclick = async () => {
+  const msg = $("login-msg"); msg.className = "msg"; msg.textContent = "جاري تسجيل الدخول...";
+  $("login-go").disabled = true;
+  try {
+    const mode = $("mode").value;
+    const r = await api("/api/login", { mode, sid: $("sid").value, username: $("user").value, password: $("pw").value, code: $("code").value });
+    if (r.ok) { $("pw").value = ""; $("sid").value = ""; $("code").value = ""; msg.textContent = ""; await enterTool(r.username); }
+    else { msg.className = "msg err"; msg.textContent = r.error || "خطأ"; if (r.status === 401) boot(); }
+  } finally { $("login-go").disabled = false; }
+};
+
+$("b-load").onclick = loadList;
+$("b-all").onclick = () => { visibleRows().forEach(r => selected.add(r.pk)); render(); };
+$("b-nf").onclick = () => { selected = new Set(visibleRows().filter(r => !r.back).map(r => r.pk)); render(); };
+$("b-none").onclick = () => { selected.clear(); render(); };
+$("b-prot").onclick = () => { following.filter(r => selected.has(r.pk)).forEach(r => whitelist.add(r.username.toLowerCase())); saveWL(); render(); };
+$("b-unprot").onclick = () => { following.filter(r => selected.has(r.pk)).forEach(r => whitelist.delete(r.username.toLowerCase())); saveWL(); render(); };
+$("q").oninput = render; $("only-nf").onchange = render;
+
+$("b-go").onclick = async () => {
+  const pks = [...selected].filter(pk => { const r = following.find(x => x.pk === pk); return r && !whitelist.has(r.username.toLowerCase()); });
+  if (!pks.length) { addLog([{t:"", msg:"حدد حسابات (غير محمية) من القائمة أولاً", kind:"err"}]); return; }
+  const delay = Math.max(5, +$("delay").value || 30), limit = Math.max(1, +$("limit").value || 100);
+  const n = Math.min(pks.length, limit);
+  if (!confirm(`سيتم إلغاء متابعة ${n} حساب\nالمدة التقريبية: ${Math.round(n * delay * 1.05 / 60)} دقيقة\n\nمتأكد؟`)) return;
+  const r = await api("/api/unfollow", { pks, delay, limit, whitelist: [...whitelist] });
+  if (!r.ok) { addLog([{t:"", msg:r.error || "خطأ", kind:"err"}]); return; }
+  setBusy("unfollowing"); startPoll();
+};
+$("b-stop").onclick = () => api("/api/stop", null);
+$("b-switch").onclick = async () => {
+  const r = await api("/api/logout", null);
+  if (!r.ok) { addLog([{t:"", msg:r.error || "خطأ", kind:"err"}]); return; }
+  stopPoll(); view("login");
+};
+
+boot();
+</script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: insta-unfollower
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    # عامل واحد + عدة threads: حالة الجلسات محفوظة في ذاكرة العملية
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 8 --timeout 120
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: APP_PASSWORD
+        sync: false
+      - key: SECRET_KEY
+        generateValue: true
